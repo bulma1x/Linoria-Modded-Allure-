@@ -48,6 +48,17 @@ SidePanels.IgnoreIndexes = {
 }
 
 
+local function Pack(idle, walk, run, jump, fall, climb)
+    return {
+        Idle = idle,
+        Walk = walk,
+        Run = run,
+        Jump = jump,
+        Fall = fall,
+        Climb = climb,
+    }
+end
+
 local AnimPacks = {
     ['Default R15'] = Pack(507766388, 507777826, 507767714, 507765000, 507767968, 507765644),
     ['Ninja']       = Pack(656117400, 656121766, 656118852, 656117878, 656115606, 656114359),
@@ -66,6 +77,14 @@ local AnimPacks = {
     ['Toy']         = Pack(782841498, 782843345, 782842708, 782847020, 782846423, 782843869),
     ['Werewolf']    = Pack(1083195517, 1083178339, 1083216690, 1083218792, 1083189019, 1083182000),
 }
+
+local AnimPackOrder = {}
+for name in pairs(AnimPacks) do
+    AnimPackOrder[#AnimPackOrder + 1] = name
+end
+table.sort(AnimPackOrder)
+
+local AnimKeys = { 'Idle', 'Walk', 'Run', 'Jump', 'Fall', 'Climb' }
 
 local AnimSlots = {
     Idle  = { 'idle',  { 'Animation1', 'Animation2' } },
