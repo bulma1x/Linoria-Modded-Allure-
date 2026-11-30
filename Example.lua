@@ -43,7 +43,7 @@ StatusBox:AddButton('Test notify', function()
 end)
 
 local InfoBox = Tabs.Main:AddRightGroupbox('Info')
-InfoBox:AddLabel('Left panel = ESP preview\nRight panel = Character / body\nTop stick hides a panel\nUI Settings → Open brings them back', true)
+InfoBox:AddLabel('Left panel = ESP preview\nRight panel = Character · Headless / Korblox\nTop stick hides a panel\nUI Settings → Open brings them back', true)
 
 local MenuGroup = Tabs['UI Settings']:AddLeftGroupbox('Menu')
 MenuGroup:AddButton('Unload', function() Library:Unload() end)

@@ -2890,8 +2890,8 @@ function Library:Notify(Text, TimeOrBody, MaybeTime)
 
     local FullText = Body and (Title .. '\n' .. Body) or Title
     local XSize = select(1, Library:GetTextBounds(FullText, Library.Font, 14))
-    XSize = math.clamp(XSize + 36, 160, 320)
-    local YSize = Body and 46 or 28
+    XSize = math.clamp(XSize + 20, 140, 300)
+    local YSize = Body and 44 or 26
 
     local NotifyOuter = Library:Create('Frame', {
         BorderColor3 = Color3.new(0, 0, 0);
@@ -2957,33 +2957,9 @@ function Library:Notify(Text, TimeOrBody, MaybeTime)
         BackgroundColor3 = 'AccentColor';
     }, true);
 
-    -- small icon square
-    local Icon = Library:Create('Frame', {
-        BackgroundColor3 = Library.BackgroundColor;
-        BorderColor3 = Library.OutlineColor;
-        BorderMode = Enum.BorderMode.Inset;
-        Position = UDim2.new(0, 8, 0.5, -9);
-        Size = UDim2.new(0, 18, 0, 18);
-        ZIndex = 103;
-        Parent = InnerFrame;
-    });
-
-    Library:AddToRegistry(Icon, {
-        BackgroundColor3 = 'BackgroundColor';
-        BorderColor3 = 'OutlineColor';
-    }, true);
-
     Library:CreateLabel({
-        Size = UDim2.new(1, 0, 1, 0);
-        Text = string.sub(Title, 1, 1):upper();
-        TextSize = 12;
-        ZIndex = 104;
-        Parent = Icon;
-    });
-
-    Library:CreateLabel({
-        Position = UDim2.new(0, 32, 0, Body and 4 or 0);
-        Size = UDim2.new(1, -40, 0, Body and 16 or YSize - 4);
+        Position = UDim2.new(0, 8, 0, Body and 4 or 0);
+        Size = UDim2.new(1, -12, 0, Body and 16 or YSize - 4);
         Text = Title;
         TextXAlignment = Enum.TextXAlignment.Left;
         TextSize = 14;
@@ -2993,8 +2969,8 @@ function Library:Notify(Text, TimeOrBody, MaybeTime)
 
     if Body then
         Library:CreateLabel({
-            Position = UDim2.new(0, 32, 0, 22);
-            Size = UDim2.new(1, -40, 0, 16);
+            Position = UDim2.new(0, 8, 0, 22);
+            Size = UDim2.new(1, -12, 0, 16);
             Text = Body;
             TextXAlignment = Enum.TextXAlignment.Left;
             TextSize = 12;
