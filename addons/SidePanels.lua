@@ -10,7 +10,7 @@
       * Лёгкие Tween-анимации
       * SetLabel — обновляемый текст
       * Notify(title, body, time) — карточки в стиле Linoria
-      * Body parts: цвета, R15 scale, скрытие частей
+      * Avatar: Headless, Korblox, body shape, multi-part select
 
     Использование (после создания вкладок):
         local SidePanels = loadstring(readfile('SidePanels.lua'))()
@@ -37,33 +37,16 @@ local Camera = workspace.CurrentCamera
 
 local SidePanels = {}
 SidePanels.IgnoreIndexes = {
-    'SP_AccList', 'SP_AccId',
-    'SP_BodyPart', 'SP_BodyMeshId',
+    -- panel / preview
+    'SP_Box', 'SP_Name', 'SP_Health', 'SP_Distance', 'SP_Tool', 'SP_Tracer', 'SP_Skeleton', 'SP_Chams',
+    'SP_TeamCheck', 'SP_MaxDistance', 'SP_ESP_Enabled',
+    'SP_AutoRotate', 'SP_RotateSpeed', 'SP_ApplyReal', 'SP_AutoApply',
+    -- avatar
+    'SP_Headless', 'SP_Korblox', 'SP_BodyShape', 'SP_BodyTargets',
+    -- accessories / anim
+    'SP_AccList', 'SP_AccId', 'SP_AnimPack', 'SP_AnimList',
 }
 
-SidePanels.Panels = { Left = nil, Right = nil }
-SidePanels.Visible = true
-SidePanels._Labels = {}
-SidePanels._WorldPool = {}
-SidePanels._ChamsMap = {}
-SidePanels._OrigBody = {}
-SidePanels._Lib = nil
-SidePanels._Window = nil
-
-----------------------------------------------------------------------
--- Данные
-----------------------------------------------------------------------
-
-local AnimKeys = { 'Idle', 'Walk', 'Run', 'Jump', 'Fall', 'Climb' }
-
-local function Pack(idle, walk, run, jump, fall, climb)
-    return { Idle = idle, Walk = walk, Run = run, Jump = jump, Fall = fall, Climb = climb }
-end
-
-local AnimPackOrder = {
-    'Default R15', 'Ninja', 'Zombie', 'Levitation', 'Robot', 'Mage', 'Cartoony',
-    'Superhero', 'Vampire', 'Stylish', 'Elder', 'Astronaut', 'Knight', 'Bubbly', 'Toy', 'Werewolf',
-}
 
 local AnimPacks = {
     ['Default R15'] = Pack(507766388, 507777826, 507767714, 507765000, 507767968, 507765644),
@@ -106,30 +89,33 @@ local SkeletonR6 = {
     { 'Torso', 'Left Leg' }, { 'Torso', 'Right Leg' },
 }
 
-local BodyPartList = {
-    'Head', 'UpperTorso', 'LowerTorso',
-    'LeftUpperArm', 'LeftLowerArm', 'LeftHand',
-    'RightUpperArm', 'RightLowerArm', 'RightHand',
-    'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot',
-    'RightUpperLeg', 'RightLowerLeg', 'RightFoot',
-    'Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg',
+-- Avatar packages (local)
+local HEADLESS = {
+    Head = { MeshId = 6686307858, TextureID = 6686307858, Transparency = 1 },
 }
 
-local BodyColorSlots = {
-    { Key = 'Head',   Prop = 'HeadColor' },
-    { Key = 'Torso',  Prop = 'TorsoColor' },
-    { Key = 'LeftArm', Prop = 'LeftArmColor' },
-    { Key = 'RightArm', Prop = 'RightArmColor' },
-    { Key = 'LeftLeg', Prop = 'LeftLegColor' },
-    { Key = 'RightLeg', Prop = 'RightLegColor' },
+local KORBLOX = {
+    RightLowerLeg = { MeshId = 902942093, Transparency = 1 },
+    RightUpperLeg = { MeshId = 902942096, TextureID = 902843398 },
+    RightFoot     = { MeshId = 902942089, Transparency = 1 },
 }
 
-local ScaleSlots = {
-    { Key = 'Head',       Name = 'HeadScale' },
-    { Key = 'Height',     Name = 'BodyHeightScale' },
-    { Key = 'Width',      Name = 'BodyWidthScale' },
-    { Key = 'Depth',      Name = 'BodyDepthScale' },
-    { Key = 'Proportion', Name = 'BodyProportionScale' },
+-- Body shape via HumanoidDescription scales
+local BODY_SHAPES = {
+    Default   = { BodyTypeScale = 0.3, ProportionScale = 1.0 },
+    Normal    = { BodyTypeScale = 0.0, ProportionScale = 0.0 },
+    Feminine  = { BodyTypeScale = 1.0, ProportionScale = 0.0 },
+    Masculine = { BodyTypeScale = 0.0, ProportionScale = 0.5 },
+    Superhero = { BodyTypeScale = 0.7, ProportionScale = 0.3 },
+}
+
+local BODY_TARGET_MAP = {
+    Head  = { 'Head' },
+    Torso = { 'UpperTorso', 'LowerTorso', 'Torso' },
+    Arms  = { 'LeftUpperArm', 'LeftLowerArm', 'LeftHand', 'RightUpperArm', 'RightLowerArm', 'RightHand',
+              'Left Arm', 'Right Arm' },
+    Legs  = { 'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot', 'RightUpperLeg', 'RightLowerLeg', 'RightFoot',
+              'Left Leg', 'Right Leg' },
 }
 
 ----------------------------------------------------------------------
@@ -877,7 +863,7 @@ function SidePanels:Setup(Library, Window, Config)
     ------------------------------------------------------------------
 
     local ViewGroup = AdoptGroupbox('Viewer', RightScroll)
-    local BodyGroup = AdoptGroupbox('Body parts', RightScroll)
+    local BodyGroup = AdoptGroupbox('Avatar', RightScroll)
     local AccGroup = AdoptGroupbox('Accessories', RightScroll)
     local AnimGroup = AdoptGroupbox('Animations', RightScroll)
 
@@ -891,72 +877,53 @@ function SidePanels:Setup(Library, Window, Config)
         SidePanels.Rebuild()
     end)
 
-    -- Body parts
-    BodyGroup:AddDropdown('SP_BodyPart', {
-        Text = 'Body part',
-        Values = BodyPartList,
+    -- Avatar: Headless / Korblox / shape / multi-parts
+    BodyGroup:AddToggle('SP_Headless', {
+        Text = 'Headless',
+        Default = false,
+        Tooltip = 'Local headless (mesh 6686307858)',
+    })
+    BodyGroup:AddToggle('SP_Korblox', {
+        Text = 'Korblox',
+        Default = false,
+        Tooltip = 'Local Korblox right leg',
+    })
+    BodyGroup:AddDropdown('SP_BodyShape', {
+        Text = 'Body shape',
+        Values = { 'Default', 'Normal', 'Feminine', 'Masculine', 'Superhero' },
         Default = 1,
         AllowNull = false,
     })
-
-    BodyGroup:AddLabel('Color'):AddColorPicker('SP_BodyColor', {
-        Default = Color3.fromRGB(163, 162, 165),
-        Title = 'Part color',
+    BodyGroup:AddDropdown('SP_BodyTargets', {
+        Text = 'Parts to change',
+        Values = { 'Head', 'Torso', 'Arms', 'Legs' },
+        Multi = true,
+        Default = { Head = true, Torso = true, Arms = true, Legs = true },
     })
-
-    BodyGroup:AddButton('Apply color', function()
-        SidePanels.ApplyBodyColor()
-    end):AddButton('Hide / show', function()
-        SidePanels.ToggleBodyPart()
+    BodyGroup:AddButton('Apply avatar', function()
+        SidePanels.ApplyAvatar()
+    end):AddButton('Reset avatar', function()
+        SidePanels.ResetAvatar()
     end)
 
-    BodyGroup:AddDivider()
-    BodyGroup:AddLabel('BodyColors (R6 / slots)', true)
-
-    for _, slot in ipairs(BodyColorSlots) do
-        BodyGroup:AddLabel(slot.Key):AddColorPicker('SP_BC_' .. slot.Key, {
-            Default = Color3.fromRGB(163, 162, 165),
-            Title = slot.Key .. ' color',
-        })
-    end
-
-    BodyGroup:AddButton('Apply body colors', function()
-        SidePanels.ApplyBodyColors()
-    end):AddButton('Reset colors', function()
-        SidePanels.ResetBodyColors()
-    end)
-
-    BodyGroup:AddDivider()
-    BodyGroup:AddLabel('R15 scales', true)
-
-    for _, sc in ipairs(ScaleSlots) do
-        BodyGroup:AddSlider('SP_Scale_' .. sc.Key, {
-            Text = sc.Key,
-            Default = 1,
-            Min = 0.5,
-            Max = 2,
-            Rounding = 2,
-        })
-    end
-
-    BodyGroup:AddButton('Apply scales', function()
-        SidePanels.ApplyScales()
-    end):AddButton('Reset scales', function()
-        SidePanels.ResetScales()
-    end)
-
-    BodyGroup:AddDivider()
-    BodyGroup:AddInput('SP_BodyMeshId', {
-        Text = 'Mesh / Asset ID',
-        Placeholder = 'optional mesh id for selected part',
-        Finished = true,
-    })
-    BodyGroup:AddButton('Apply mesh id', function()
-        SidePanels.ApplyBodyMesh()
-    end)
-
-    local BodyStatus = BodyGroup:AddLabel('part: Head', true)
+    local BodyStatus = BodyGroup:AddLabel('avatar: ready', true)
     SidePanels.RegisterLabel('body_status', BodyStatus)
+
+    if Toggles.SP_Headless then
+        Toggles.SP_Headless:OnChanged(function()
+            SidePanels.ApplyAvatar()
+        end)
+    end
+    if Toggles.SP_Korblox then
+        Toggles.SP_Korblox:OnChanged(function()
+            SidePanels.ApplyAvatar()
+        end)
+    end
+    if Options.SP_BodyShape then
+        Options.SP_BodyShape:OnChanged(function()
+            SidePanels.ApplyAvatar()
+        end)
+    end
 
     -- Accessories
     AccGroup:AddDropdown('SP_AccList', { Text = 'Worn accessories', Values = {}, AllowNull = true })
@@ -1150,177 +1117,285 @@ function SidePanels:Setup(Library, Window, Config)
     end
 
     ------------------------------------------------------------------
-    -- Body parts API
+    -- Avatar API (Headless / Korblox / shape / multi-parts)
     ------------------------------------------------------------------
 
-    local function SnapshotBody(model)
-        if not model then return end
-        SidePanels._OrigBody[model] = SidePanels._OrigBody[model] or { colors = {}, scales = {}, parts = {} }
+    SidePanels._OrigBody = SidePanels._OrigBody or {}
 
+    local function SnapshotPartMeshes(model)
+        if not model then return end
         local store = SidePanels._OrigBody[model]
-        local bc = model:FindFirstChildOfClass('BodyColors')
-        if bc then
-            for _, slot in ipairs(BodyColorSlots) do
-                if store.colors[slot.Prop] == nil then
-                    store.colors[slot.Prop] = bc[slot.Prop]
+        if not store then
+            store = { meshes = {}, scales = {}, headless = false, korblox = false }
+            SidePanels._OrigBody[model] = store
+        end
+        store.meshes = store.meshes or {}
+
+        local function snapPart(part)
+            if not part or not part:IsA('BasePart') then return end
+            if store.meshes[part] then return end
+            local data = {
+                Transparency = part.Transparency,
+                Color = part.Color,
+            }
+            if part:IsA('MeshPart') then
+                pcall(function()
+                    data.MeshId = part.MeshId
+                    data.TextureID = part.TextureID
+                end)
+            end
+            local sm = part:FindFirstChildOfClass('SpecialMesh')
+            if sm then
+                data.SpecialMesh = {
+                    MeshId = sm.MeshId,
+                    TextureId = sm.TextureId,
+                    Scale = sm.Scale,
+                }
+            end
+            for _, d in ipairs(part:GetChildren()) do
+                if d:IsA('Decal') or d:IsA('Texture') then
+                    data.Decals = data.Decals or {}
+                    data.Decals[d] = d.Transparency
                 end
             end
+            store.meshes[part] = data
+        end
+
+        for _, name in ipairs({
+            'Head', 'UpperTorso', 'LowerTorso', 'Torso',
+            'LeftUpperArm', 'LeftLowerArm', 'LeftHand', 'RightUpperArm', 'RightLowerArm', 'RightHand',
+            'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot', 'RightUpperLeg', 'RightLowerLeg', 'RightFoot',
+            'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg',
+        }) do
+            snapPart(model:FindFirstChild(name))
         end
 
         local hum = GetHumanoid(model)
         if hum then
-            for _, sc in ipairs(ScaleSlots) do
-                local obj = hum:FindFirstChild(sc.Name)
-                if obj and obj:IsA('NumberValue') and store.scales[sc.Name] == nil then
-                    store.scales[sc.Name] = obj.Value
+            store.scales = store.scales or {}
+            for _, n in ipairs({ 'BodyTypeScale', 'BodyProportionScale', 'BodyHeightScale', 'BodyWidthScale', 'BodyDepthScale', 'HeadScale' }) do
+                local obj = hum:FindFirstChild(n)
+                if obj and obj:IsA('NumberValue') and store.scales[n] == nil then
+                    store.scales[n] = obj.Value
                 end
             end
-        end
-
-        for _, name in ipairs(BodyPartList) do
-            local part = model:FindFirstChild(name)
-            if part and part:IsA('BasePart') and not store.parts[name] then
-                store.parts[name] = {
-                    Color = part.Color,
-                    Transparency = part.Transparency,
-                    Material = part.Material,
-                }
+            -- description snapshot
+            if store.desc == nil then
+                pcall(function()
+                    store.desc = hum:GetAppliedDescription()
+                end)
             end
         end
     end
 
-    function SidePanels.ApplyBodyColor()
-        local partName = Options.SP_BodyPart and Options.SP_BodyPart.Value
-        local color = Col('SP_BodyColor', Color3.fromRGB(163, 162, 165))
-        if not partName then return end
-
-        local any = false
-        for _, model in ipairs(Targets()) do
-            SnapshotBody(model)
-            local part = model:FindFirstChild(partName)
-            if part and part:IsA('BasePart') then
-                part.Color = color
-                any = true
-            end
+    local function SetMeshPart(part, info)
+        if not part or not part:IsA('BasePart') or not info then return end
+        if info.Transparency ~= nil then
+            part.Transparency = info.Transparency
         end
-
-        SidePanels.SetLabel('body_status', 'part: ' .. partName .. ' · color applied')
-        if any then
-            SidePanels.Notify('Body', partName .. ' color set', 2)
+        if part:IsA('MeshPart') then
+            if info.MeshId then
+                pcall(function() part.MeshId = 'rbxassetid://' .. tostring(info.MeshId) end)
+            end
+            if info.TextureID then
+                pcall(function() part.TextureID = 'rbxassetid://' .. tostring(info.TextureID) end)
+            end
         else
-            SidePanels.Notify('Body', 'Part not found on character', 3)
+            local sm = part:FindFirstChildOfClass('SpecialMesh')
+            if not sm then
+                sm = Instance.new('SpecialMesh')
+                sm.Parent = part
+            end
+            if info.MeshId then
+                sm.MeshId = 'rbxassetid://' .. tostring(info.MeshId)
+            end
+            if info.TextureID then
+                sm.TextureId = 'rbxassetid://' .. tostring(info.TextureID)
+            end
         end
-        MarkChamsDirty()
-    end
-
-    function SidePanels.ToggleBodyPart()
-        local partName = Options.SP_BodyPart and Options.SP_BodyPart.Value
-        if not partName then return end
-
-        for _, model in ipairs(Targets()) do
-            SnapshotBody(model)
-            local part = model:FindFirstChild(partName)
-            if part and part:IsA('BasePart') then
-                if part.Transparency >= 0.9 then
-                    local store = SidePanels._OrigBody[model]
-                    local orig = store and store.parts[partName]
-                    part.Transparency = orig and orig.Transparency or 0
-                else
-                    part.Transparency = 1
+        for _, d in ipairs(part:GetChildren()) do
+            if d:IsA('Decal') or d:IsA('Texture') then
+                if info.Transparency ~= nil then
+                    d.Transparency = info.Transparency
                 end
             end
+        end
+    end
 
-            -- hide attached meshes / decals on that part
-            if part then
-                for _, d in ipairs(part:GetDescendants()) do
-                    if d:IsA('Decal') or d:IsA('Texture') then
-                        d.Transparency = part.Transparency
+    local function RestorePart(part, data)
+        if not part or not data then return end
+        if data.Transparency ~= nil then part.Transparency = data.Transparency end
+        if data.Color then part.Color = data.Color end
+        if part:IsA('MeshPart') then
+            if data.MeshId then pcall(function() part.MeshId = data.MeshId end) end
+            if data.TextureID then pcall(function() part.TextureID = data.TextureID end) end
+        end
+        local sm = part:FindFirstChildOfClass('SpecialMesh')
+        if sm and data.SpecialMesh then
+            sm.MeshId = data.SpecialMesh.MeshId or sm.MeshId
+            sm.TextureId = data.SpecialMesh.TextureId or sm.TextureId
+            if data.SpecialMesh.Scale then sm.Scale = data.SpecialMesh.Scale end
+        end
+        if data.Decals then
+            for d, t in pairs(data.Decals) do
+                if d and d.Parent then d.Transparency = t end
+            end
+        end
+    end
+
+    local function SelectedTargets()
+        local multi = Options.SP_BodyTargets and Options.SP_BodyTargets.Value
+        local set = {}
+        if type(multi) == 'table' then
+            for k, v in pairs(multi) do
+                if v then set[k] = true end
+            end
+        end
+        if not next(set) then
+            set = { Head = true, Torso = true, Arms = true, Legs = true }
+        end
+        return set
+    end
+
+    local function ApplyHeadlessToModel(model, enabled)
+        SnapshotPartMeshes(model)
+        local head = model:FindFirstChild('Head')
+        if not head then return end
+        if enabled then
+            SetMeshPart(head, HEADLESS.Head)
+            -- hide head-related accessories
+            for _, acc in ipairs(model:GetChildren()) do
+                if acc:IsA('Accessory') then
+                    local at = acc.AccessoryType
+                    if at == Enum.AccessoryType.Hat or at == Enum.AccessoryType.Hair
+                        or at == Enum.AccessoryType.Face or at == Enum.AccessoryType.Head then
+                        for _, p in ipairs(acc:GetDescendants()) do
+                            if p:IsA('BasePart') then
+                                if OrigTrans[p] == nil then OrigTrans[p] = p.Transparency end
+                                p.Transparency = 1
+                            elseif p:IsA('Decal') or p:IsA('Texture') then
+                                p.Transparency = 1
+                            end
+                        end
                     end
                 end
             end
-        end
-
-        SidePanels.SetLabel('body_status', 'part: ' .. partName .. ' · visibility toggled')
-        SidePanels.Notify('Body', partName .. ' visibility toggled', 2)
-        MarkChamsDirty()
-    end
-
-    function SidePanels.ApplyBodyColors()
-        for _, model in ipairs(Targets()) do
-            SnapshotBody(model)
-            local bc = model:FindFirstChildOfClass('BodyColors')
-            if not bc then
-                bc = Instance.new('BodyColors')
-                bc.Parent = model
-            end
-
-            for _, slot in ipairs(BodyColorSlots) do
-                local c = Col('SP_BC_' .. slot.Key, Color3.fromRGB(163, 162, 165))
-                pcall(function() bc[slot.Prop] = c end)
-            end
-        end
-
-        SidePanels.SetLabel('body_status', 'BodyColors applied')
-        SidePanels.Notify('Body', 'Body colors applied', 2)
-        MarkChamsDirty()
-    end
-
-    function SidePanels.ResetBodyColors()
-        for _, model in ipairs(Targets()) do
+        else
             local store = SidePanels._OrigBody[model]
-            local bc = model:FindFirstChildOfClass('BodyColors')
-            if bc and store and store.colors then
-                for prop, val in pairs(store.colors) do
-                    pcall(function() bc[prop] = val end)
-                end
-            end
-
-            if store and store.parts then
-                for name, data in pairs(store.parts) do
-                    local part = model:FindFirstChild(name)
-                    if part and part:IsA('BasePart') then
-                        part.Color = data.Color
-                        part.Transparency = data.Transparency
-                        part.Material = data.Material
-                    end
+            if store and store.meshes and store.meshes[head] then
+                RestorePart(head, store.meshes[head])
+            else
+                head.Transparency = 0
+                for _, d in ipairs(head:GetChildren()) do
+                    if d:IsA('Decal') or d:IsA('Texture') then d.Transparency = 0 end
                 end
             end
         end
-
-        SidePanels.SetLabel('body_status', 'colors reset')
-        SidePanels.Notify('Body', 'Body colors reset', 2)
-        MarkChamsDirty()
     end
 
-    function SidePanels.ApplyScales()
-        for _, model in ipairs(Targets()) do
-            SnapshotBody(model)
-            local hum = GetHumanoid(model)
-            if hum and hum.RigType == Enum.HumanoidRigType.R15 then
-                for _, sc in ipairs(ScaleSlots) do
-                    local obj = hum:FindFirstChild(sc.Name)
-                    if not obj then
-                        obj = Instance.new('NumberValue')
-                        obj.Name = sc.Name
-                        obj.Parent = hum
-                    end
-                    if obj:IsA('NumberValue') then
-                        obj.Value = Num('SP_Scale_' .. sc.Key, 1)
-                    end
+    local function ApplyKorbloxToModel(model, enabled)
+        SnapshotPartMeshes(model)
+        for partName, info in pairs(KORBLOX) do
+            local part = model:FindFirstChild(partName)
+            if not part then continue end
+            if enabled then
+                SetMeshPart(part, info)
+            else
+                local store = SidePanels._OrigBody[model]
+                if store and store.meshes and store.meshes[part] then
+                    RestorePart(part, store.meshes[part])
+                else
+                    part.Transparency = 0
                 end
             end
         end
+    end
+
+    local function ApplyShapeToModel(model, shapeName, targets)
+        SnapshotPartMeshes(model)
+        local shape = BODY_SHAPES[shapeName] or BODY_SHAPES.Default
+        local hum = GetHumanoid(model)
+        if not hum then return end
+
+        local function ensureScale(name, value)
+            local obj = hum:FindFirstChild(name)
+            if not obj then
+                obj = Instance.new('NumberValue')
+                obj.Name = name
+                obj.Parent = hum
+            end
+            if obj:IsA('NumberValue') then
+                obj.Value = value
+            end
+        end
+
+        -- BodyType / Proportion always affect whole figure
+        ensureScale('BodyTypeScale', shape.BodyTypeScale)
+        ensureScale('BodyProportionScale', shape.ProportionScale)
+
+        -- optional: zero out unselected limb groups by restoring their scale-ish via transparency no —
+        -- multi-dropdown only gates which mesh groups get "touched" for custom packs.
+        -- For shape we apply globally; targets used when re-applying korblox/headless subsets.
+        if targets.Head == false then
+            -- leave head scale alone if Head unchecked
+        else
+            ensureScale('HeadScale', hum:FindFirstChild('HeadScale') and hum.HeadScale.Value or 1)
+        end
+    end
+
+    function SidePanels.ApplyAvatar()
+        local headless = On('SP_Headless')
+        local korblox = On('SP_Korblox')
+        local shape = Options.SP_BodyShape and Options.SP_BodyShape.Value or 'Default'
+        local targets = SelectedTargets()
+
+        local applied = 0
+        for _, model in ipairs(Targets()) do
+            SnapshotPartMeshes(model)
+
+            if targets.Head then
+                ApplyHeadlessToModel(model, headless)
+            end
+
+            if targets.Legs then
+                ApplyKorbloxToModel(model, korblox)
+            end
+
+            ApplyShapeToModel(model, shape, targets)
+            applied += 1
+        end
+
+        -- auto-apply on respawn for local player
+        SidePanels._AvatarState = {
+            Headless = headless,
+            Korblox = korblox,
+            Shape = shape,
+            Targets = targets,
+        }
 
         if ESPView then ESPView.NeedFit = true end
         if ViewerView then ViewerView.NeedFit = true end
+        MarkChamsDirty()
 
-        SidePanels.SetLabel('body_status', 'R15 scales applied')
-        SidePanels.Notify('Body', 'Scales applied (R15)', 2)
+        local bits = {}
+        if headless then bits[#bits + 1] = 'Headless' end
+        if korblox then bits[#bits + 1] = 'Korblox' end
+        bits[#bits + 1] = shape
+
+        SidePanels.SetLabel('body_status', table.concat(bits, ' · '))
+        SidePanels.Notify('Avatar', table.concat(bits, ' + ') .. ' applied', 2)
     end
 
-    function SidePanels.ResetScales()
+    function SidePanels.ResetAvatar()
         for _, model in ipairs(Targets()) do
             local store = SidePanels._OrigBody[model]
+            if store and store.meshes then
+                for part, data in pairs(store.meshes) do
+                    if part and part.Parent then
+                        RestorePart(part, data)
+                    end
+                end
+            end
             local hum = GetHumanoid(model)
             if hum and store and store.scales then
                 for name, val in pairs(store.scales) do
@@ -1329,67 +1404,41 @@ function SidePanels:Setup(Library, Window, Config)
                         obj.Value = val
                     end
                 end
-            elseif hum then
-                for _, sc in ipairs(ScaleSlots) do
-                    local obj = hum:FindFirstChild(sc.Name)
-                    if obj and obj:IsA('NumberValue') then
-                        obj.Value = 1
-                    end
+            end
+            -- restore accessory transparency
+            for part, t in pairs(OrigTrans) do
+                if part and part.Parent then
+                    part.Transparency = t
                 end
             end
+            for k in pairs(OrigTrans) do OrigTrans[k] = nil end
         end
+
+        SidePanels._AvatarState = nil
+
+        if Options.SP_Headless then Toggles.SP_Headless:SetValue(false) end
+        if Options.SP_Korblox then Toggles.SP_Korblox:SetValue(false) end
 
         if ESPView then ESPView.NeedFit = true end
         if ViewerView then ViewerView.NeedFit = true end
+        MarkChamsDirty()
 
-        SidePanels.SetLabel('body_status', 'scales reset')
-        SidePanels.Notify('Body', 'Scales reset', 2)
+        SidePanels.SetLabel('body_status', 'avatar reset')
+        SidePanels.Notify('Avatar', 'Reset to original', 2)
     end
 
-    function SidePanels.ApplyBodyMesh()
-        local partName = Options.SP_BodyPart and Options.SP_BodyPart.Value
-        local id = ParseId(Options.SP_BodyMeshId and Options.SP_BodyMeshId.Value)
-        if not partName then return end
-        if not id then
-            SidePanels.Notify('Body', 'Enter a numeric mesh / asset id', 3)
-            return
-        end
-
-        local applied = false
-        for _, model in ipairs(Targets()) do
-            SnapshotBody(model)
-            local part = model:FindFirstChild(partName)
-            if part and part:IsA('BasePart') then
-                local mesh = part:FindFirstChildOfClass('SpecialMesh')
-                if not mesh and part:IsA('MeshPart') then
-                    pcall(function()
-                        part.MeshId = 'rbxassetid://' .. id
-                        applied = true
-                    end)
-                else
-                    if not mesh then
-                        mesh = Instance.new('SpecialMesh')
-                        mesh.Parent = part
-                    end
-                    mesh.MeshId = 'rbxassetid://' .. id
-                    applied = true
-                end
+    local function ReapplyAvatarOnChar(char)
+        local st = SidePanels._AvatarState
+        if not st then return end
+        task.delay(1, function()
+            if not char or not char.Parent then return end
+            if st.Targets and st.Targets.Head then
+                ApplyHeadlessToModel(char, st.Headless)
             end
-        end
-
-        if applied then
-            SidePanels.SetLabel('body_status', 'part: ' .. partName .. ' · mesh ' .. id)
-            SidePanels.Notify('Body', 'Mesh applied to ' .. partName, 2)
-            MarkChamsDirty()
-        else
-            SidePanels.Notify('Body', 'Could not apply mesh', 3)
-        end
-    end
-
-    if Options.SP_BodyPart then
-        Options.SP_BodyPart:OnChanged(function()
-            local name = Options.SP_BodyPart.Value or '—'
-            SidePanels.SetLabel('body_status', 'part: ' .. tostring(name))
+            if st.Targets and st.Targets.Legs then
+                ApplyKorbloxToModel(char, st.Korblox)
+            end
+            ApplyShapeToModel(char, st.Shape or 'Default', st.Targets or {})
         end)
     end
 
@@ -1718,11 +1767,17 @@ function SidePanels:Setup(Library, Window, Config)
         return Vector2.new(v.X, v.Y), v.Z
     end
 
+    local statusAcc = 0
+    local lastStatus = ''
+
     local function UpdateWorldESP()
         if not On('SP_ESP_Enabled') then
             for _, e in pairs(SidePanels._WorldPool) do HideEntry(e) end
             for _, h in pairs(SidePanels._ChamsMap) do if h then h.Enabled = false end end
-            SidePanels.SetLabel('esp_status', 'ESP off')
+            if lastStatus ~= 'ESP off' then
+                lastStatus = 'ESP off'
+                SidePanels.SetLabel('esp_status', 'ESP off')
+            end
             return
         end
 
@@ -1909,11 +1964,17 @@ function SidePanels:Setup(Library, Window, Config)
             end
         end
 
-        SidePanels.SetLabel('esp_status', string.format(
+        do
+            local msg = string.format(
             'in range %d / %d\nclosest %s · %s',
             inRange, total, closestName,
             closestD < math.huge and string.format('%.1fm', closestD) or '—'
-        ))
+        )
+            if msg ~= lastStatus then
+                lastStatus = msg
+                SidePanels.SetLabel('esp_status', msg)
+            end
+        end
     end
 
     Library:GiveSignal(Players.PlayerRemoving:Connect(function(plr)
@@ -1958,6 +2019,8 @@ function SidePanels:Setup(Library, Window, Config)
             Snapshot()
             SidePanels.Rebuild()
 
+                        ReapplyAvatarOnChar(char)
+
             if On('SP_AutoApply') then
                 char:WaitForChild('Animate', 10)
                 task.wait(0.5)
@@ -1966,23 +2029,41 @@ function SidePanels:Setup(Library, Window, Config)
         end)
     end))
 
-    local labelAcc = 0
+    -- World ESP runs even when menu is closed (throttled ~30 Hz)
+    local espAcc = 0
+    Library:GiveSignal(RunService.Heartbeat:Connect(function(dt)
+        if not On('SP_ESP_Enabled') then
+            -- fully off: still clean once in a while
+            espAcc += dt
+            if espAcc >= 0.5 then
+                espAcc = 0
+                UpdateWorldESP()
+            end
+            return
+        end
+
+        espAcc += dt
+        if espAcc < (1 / 30) then return end
+        espAcc = 0
+        UpdateWorldESP()
+    end))
+
+    -- Preview / camera only while menu is open
     Library:GiveSignal(RunService.RenderStepped:Connect(function(dt)
         if not Window.Holder.Visible then return end
 
-        if ESPView.NeedFit then ESPView:Fit() end
-        ESPView:Step(dt)
+        if ESPView and ESPView.NeedFit then ESPView:Fit() end
+        if ESPView then ESPView:Step(dt) end
         UpdatePreviewESP()
 
-        if ViewerView.NeedFit then ViewerView:Fit() end
+        if ViewerView and ViewerView.NeedFit then ViewerView:Fit() end
         if On('SP_AutoRotate') and not Dragging then
             Yaw = Yaw + dt * (Options.SP_RotateSpeed and Options.SP_RotateSpeed.Value or 1)
         end
-        ViewerView:PlaceCamera(Yaw, Pitch, Zoom)
-        ViewerView:Step(dt)
-
-        -- world ESP ~ every frame is fine (cheap gui), status label 4 Hz
-        UpdateWorldESP()
+        if ViewerView then
+            ViewerView:PlaceCamera(Yaw, Pitch, Zoom)
+            ViewerView:Step(dt)
+        end
     end))
 
     Snapshot()
