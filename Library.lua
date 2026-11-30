@@ -29,6 +29,8 @@ local Library = {
 
     HudRegistry = {};
 
+    Labels = {}; -- registry for Library:SetLabel(Idx, Text)
+
     FontColor = Color3.fromRGB(255, 255, 255);
     MainColor = Color3.fromRGB(28, 28, 28);
     BackgroundColor = Color3.fromRGB(20, 20, 20);
@@ -1350,8 +1352,28 @@ do
         });
     end;
 
-    function Funcs:AddLabel(Text, DoesWrap)
-        local Label = {};
+    -- AddLabel(Text, DoesWrap?)
+    -- AddLabel(Idx, Text, DoesWrap?)  -- registers for Library:SetLabel(Idx, Text)
+    function Funcs:AddLabel(Text, DoesWrap, MaybeWrap)
+        local Idx = nil;
+
+        -- AddLabel(Idx, Text, DoesWrap)
+        if type(Text) == 'string' and type(DoesWrap) == 'string' then
+            Idx = Text;
+            Text = DoesWrap;
+            DoesWrap = MaybeWrap;
+        elseif type(Text) == 'string' and type(DoesWrap) == 'table' then
+            -- AddLabel(Idx, { Text = '...', DoesWrap = true })
+            Idx = Text;
+            local Info = DoesWrap;
+            Text = Info.Text or '';
+            DoesWrap = Info.DoesWrap;
+        end
+
+        local Label = {
+            Type = 'Label';
+            Idx = Idx;
+        };
 
         local Groupbox = self;
         local Container = Groupbox.Container;
@@ -1382,15 +1404,25 @@ do
         Label.TextLabel = TextLabel;
         Label.Container = Container;
 
-        function Label:SetText(Text)
-            TextLabel.Text = Text
+        function Label:SetText(NewText)
+            NewText = tostring(NewText);
+            TextLabel.Text = NewText;
 
             if DoesWrap then
-                local Y = select(2, Library:GetTextBounds(Text, Library.Font, 14, Vector2.new(TextLabel.AbsoluteSize.X, math.huge)))
+                local Y = select(2, Library:GetTextBounds(NewText, Library.Font, 14, Vector2.new(TextLabel.AbsoluteSize.X, math.huge)))
                 TextLabel.Size = UDim2.new(1, -4, 0, Y)
             end
 
             Groupbox:Resize();
+        end
+
+        -- alias: same as SetText
+        function Label:SetLabel(NewText)
+            Label:SetText(NewText);
+        end
+
+        if Idx then
+            Library.Labels[Idx] = Label;
         end
 
         if (not DoesWrap) then
@@ -2841,10 +2873,25 @@ function Library:SetWatermark(Text)
     Library.WatermarkText.Text = Text;
 end;
 
-function Library:Notify(Text, Time)
-    local XSize, YSize = Library:GetTextBounds(Text, Library.Font, 14);
+-- Library:Notify(Text, Time?)
+-- Library:Notify(Title, Body, Time?)  -- two-line card
+function Library:Notify(Text, TimeOrBody, MaybeTime)
+    local Title, Body, Time
 
-    YSize = YSize + 7
+    if type(TimeOrBody) == 'string' then
+        Title = tostring(Text)
+        Body = TimeOrBody
+        Time = MaybeTime or 4
+    else
+        Title = tostring(Text)
+        Body = nil
+        Time = TimeOrBody or 5
+    end
+
+    local FullText = Body and (Title .. '\n' .. Body) or Title
+    local XSize = select(1, Library:GetTextBounds(FullText, Library.Font, 14))
+    XSize = math.clamp(XSize + 36, 160, 320)
+    local YSize = Body and 46 or 28
 
     local NotifyOuter = Library:Create('Frame', {
         BorderColor3 = Color3.new(0, 0, 0);
@@ -2896,16 +2943,7 @@ function Library:Notify(Text, Time)
         end
     });
 
-    local NotifyLabel = Library:CreateLabel({
-        Position = UDim2.new(0, 4, 0, 0);
-        Size = UDim2.new(1, -4, 1, 0);
-        Text = Text;
-        TextXAlignment = Enum.TextXAlignment.Left;
-        TextSize = 14;
-        ZIndex = 103;
-        Parent = InnerFrame;
-    });
-
+    -- accent strip (left)
     local LeftColor = Library:Create('Frame', {
         BackgroundColor3 = Library.AccentColor;
         BorderSizePixel = 0;
@@ -2919,17 +2957,95 @@ function Library:Notify(Text, Time)
         BackgroundColor3 = 'AccentColor';
     }, true);
 
-    pcall(NotifyOuter.TweenSize, NotifyOuter, UDim2.new(0, XSize + 8 + 4, 0, YSize), 'Out', 'Quad', 0.4, true);
+    -- small icon square
+    local Icon = Library:Create('Frame', {
+        BackgroundColor3 = Library.BackgroundColor;
+        BorderColor3 = Library.OutlineColor;
+        BorderMode = Enum.BorderMode.Inset;
+        Position = UDim2.new(0, 8, 0.5, -9);
+        Size = UDim2.new(0, 18, 0, 18);
+        ZIndex = 103;
+        Parent = InnerFrame;
+    });
+
+    Library:AddToRegistry(Icon, {
+        BackgroundColor3 = 'BackgroundColor';
+        BorderColor3 = 'OutlineColor';
+    }, true);
+
+    Library:CreateLabel({
+        Size = UDim2.new(1, 0, 1, 0);
+        Text = string.sub(Title, 1, 1):upper();
+        TextSize = 12;
+        ZIndex = 104;
+        Parent = Icon;
+    });
+
+    Library:CreateLabel({
+        Position = UDim2.new(0, 32, 0, Body and 4 or 0);
+        Size = UDim2.new(1, -40, 0, Body and 16 or YSize - 4);
+        Text = Title;
+        TextXAlignment = Enum.TextXAlignment.Left;
+        TextSize = 14;
+        ZIndex = 103;
+        Parent = InnerFrame;
+    });
+
+    if Body then
+        Library:CreateLabel({
+            Position = UDim2.new(0, 32, 0, 22);
+            Size = UDim2.new(1, -40, 0, 16);
+            Text = Body;
+            TextXAlignment = Enum.TextXAlignment.Left;
+            TextSize = 12;
+            ZIndex = 103;
+            Parent = InnerFrame;
+        });
+    end
+
+    -- progress meter (shrinks over Time)
+    local Meter = Library:Create('Frame', {
+        BackgroundColor3 = Library.AccentColor;
+        BorderSizePixel = 0;
+        Position = UDim2.new(0, 0, 1, -2);
+        Size = UDim2.new(1, 0, 0, 2);
+        ZIndex = 105;
+        Parent = InnerFrame;
+    });
+
+    Library:AddToRegistry(Meter, {
+        BackgroundColor3 = 'AccentColor';
+    }, true);
+
+    pcall(NotifyOuter.TweenSize, NotifyOuter, UDim2.new(0, XSize, 0, YSize), 'Out', 'Quad', 0.25, true);
+
+    TweenService:Create(Meter, TweenInfo.new(Time, Enum.EasingStyle.Linear), {
+        Size = UDim2.new(0, 0, 0, 2);
+    }):Play();
 
     task.spawn(function()
-        wait(Time or 5);
+        task.wait(Time);
 
-        pcall(NotifyOuter.TweenSize, NotifyOuter, UDim2.new(0, 0, 0, YSize), 'Out', 'Quad', 0.4, true);
+        pcall(NotifyOuter.TweenSize, NotifyOuter, UDim2.new(0, 0, 0, YSize), 'Out', 'Quad', 0.2, true);
 
-        wait(0.4);
+        task.wait(0.22);
 
         NotifyOuter:Destroy();
     end);
+end;
+
+-- Library:SetLabel(Idx, Text) — updates a label registered via AddLabel(Idx, Text, ...)
+function Library:SetLabel(Idx, Text)
+    local Label = Library.Labels[Idx];
+    if not Label then
+        return;
+    end
+
+    if Label.SetText then
+        Label:SetText(Text);
+    elseif Label.TextLabel then
+        Label.TextLabel.Text = tostring(Text);
+    end
 end;
 
 function Library:CreateWindow(...)

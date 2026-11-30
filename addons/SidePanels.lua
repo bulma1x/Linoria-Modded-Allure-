@@ -1,31 +1,54 @@
 --[[
     SidePanels.lua  --  аддон для LinoriaLib
 
-    Добавляет 2 окна по бокам основного меню:
-      * ЛЕВОЕ  - ESP Preview: твой персонаж в ViewportFrame + ESP-элементы поверх него
-                 (Box, Name, Health, Distance, Tool, Tracer, Skeleton, Chams)
-      * ПРАВОЕ - Character: 3D-модель, которую можно крутить мышью (ЛКМ - вращение, колесо - зум),
-                 + аксессуары (скрыть / удалить / добавить по ID / сброс)
-                 + анимации ходьбы и т.п. (паки или свои ID)
+    Левая панель  - ESP Preview (viewport + оверлей)
+    Правая панель - Character (вращение, аксессуары, анимации, части тела)
 
-    Использование (после создания вкладок, до SaveManager:BuildConfigSection):
+    Дополнительно:
+      * World ESP на других игроках
+      * Палочка сверху скрывает панель; SidePanels.Open() / кнопки открывают
+      * Лёгкие Tween-анимации
+      * SetLabel — обновляемый текст
+      * Notify(title, body, time) — карточки в стиле Linoria
+      * Body parts: цвета, R15 scale, скрытие частей
+
+    Использование (после создания вкладок):
         local SidePanels = loadstring(readfile('SidePanels.lua'))()
         SidePanels:Setup(Library, Window)
-        SaveManager:SetIgnoreIndexes(SidePanels.IgnoreIndexes)
 
-    Настройки ESP лежат в Toggles / Options с префиксом SP_ESP_ (их можно читать из своего кода,
-    а SaveManager сохраняет их в конфиг автоматически).
+        local EspTab = Window:AddTab('ESP')
+        SidePanels:BuildESPTab(EspTab)
+
+        local PanelGroup = Tabs['UI Settings']:AddLeftGroupbox('Side panels')
+        SidePanels:BuildPanelControls(PanelGroup)
+
+        SaveManager:SetIgnoreIndexes(SidePanels.IgnoreIndexes)
 ]]
 
 local Players = game:GetService('Players')
 local RunService = game:GetService('RunService')
 local UserInputService = game:GetService('UserInputService')
+local TweenService = game:GetService('TweenService')
+local CoreGui = game:GetService('CoreGui')
 
 local LocalPlayer = Players.LocalPlayer
 local Mouse = LocalPlayer:GetMouse()
+local Camera = workspace.CurrentCamera
 
 local SidePanels = {}
-SidePanels.IgnoreIndexes = { 'SP_AccList', 'SP_AccId' }
+SidePanels.IgnoreIndexes = {
+    'SP_AccList', 'SP_AccId',
+    'SP_BodyPart', 'SP_BodyMeshId',
+}
+
+SidePanels.Panels = { Left = nil, Right = nil }
+SidePanels.Visible = true
+SidePanels._Labels = {}
+SidePanels._WorldPool = {}
+SidePanels._ChamsMap = {}
+SidePanels._OrigBody = {}
+SidePanels._Lib = nil
+SidePanels._Window = nil
 
 ----------------------------------------------------------------------
 -- Данные
@@ -37,8 +60,6 @@ local function Pack(idle, walk, run, jump, fall, climb)
     return { Idle = idle, Walk = walk, Run = run, Jump = jump, Fall = fall, Climb = climb }
 end
 
--- ВАЖНО: ID паков R15 вписаны по памяти, какие-то Roblox мог убрать/заменить.
--- Если анимация не грузится - используй "Custom IDs".
 local AnimPackOrder = {
     'Default R15', 'Ninja', 'Zombie', 'Levitation', 'Robot', 'Mage', 'Cartoony',
     'Superhero', 'Vampire', 'Stylish', 'Elder', 'Astronaut', 'Knight', 'Bubbly', 'Toy', 'Werewolf',
@@ -63,7 +84,6 @@ local AnimPacks = {
     ['Werewolf']    = Pack(1083195517, 1083178339, 1083216690, 1083218792, 1083189019, 1083182000),
 }
 
--- где в стандартном скрипте Animate лежат Animation-объекты
 local AnimSlots = {
     Idle  = { 'idle',  { 'Animation1', 'Animation2' } },
     Walk  = { 'walk',  { 'WalkAnim' } },
@@ -86,9 +106,51 @@ local SkeletonR6 = {
     { 'Torso', 'Left Leg' }, { 'Torso', 'Right Leg' },
 }
 
+local BodyPartList = {
+    'Head', 'UpperTorso', 'LowerTorso',
+    'LeftUpperArm', 'LeftLowerArm', 'LeftHand',
+    'RightUpperArm', 'RightLowerArm', 'RightHand',
+    'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot',
+    'RightUpperLeg', 'RightLowerLeg', 'RightFoot',
+    'Torso', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg',
+}
+
+local BodyColorSlots = {
+    { Key = 'Head',   Prop = 'HeadColor' },
+    { Key = 'Torso',  Prop = 'TorsoColor' },
+    { Key = 'LeftArm', Prop = 'LeftArmColor' },
+    { Key = 'RightArm', Prop = 'RightArmColor' },
+    { Key = 'LeftLeg', Prop = 'LeftLegColor' },
+    { Key = 'RightLeg', Prop = 'RightLegColor' },
+}
+
+local ScaleSlots = {
+    { Key = 'Head',       Name = 'HeadScale' },
+    { Key = 'Height',     Name = 'BodyHeightScale' },
+    { Key = 'Width',      Name = 'BodyWidthScale' },
+    { Key = 'Depth',      Name = 'BodyDepthScale' },
+    { Key = 'Proportion', Name = 'BodyProportionScale' },
+}
+
 ----------------------------------------------------------------------
 -- Утилиты
 ----------------------------------------------------------------------
+
+local function On(idx)
+    local t = Toggles[idx]
+    return t and t.Value
+end
+
+local function Col(idx, default)
+    local o = Options[idx]
+    return o and o.Value or default
+end
+
+local function Num(idx, default)
+    local o = Options[idx]
+    if o and type(o.Value) == 'number' then return o.Value end
+    return default
+end
 
 local function StripScripts(root)
     for _, d in ipairs(root:GetDescendants()) do
@@ -124,7 +186,6 @@ local function CloneCharacter()
     return clone
 end
 
--- проекция мировой точки в пиксели ViewportFrame
 local function Project(cam, size, worldPos)
     local rel = cam.CFrame:PointToObjectSpace(worldPos)
     local depth = -rel.Z
@@ -147,8 +208,63 @@ local function ParseId(str)
     return tostring(str or ''):match('%d+')
 end
 
+local function SoftTween(inst, props, time)
+    time = time or 0.18
+    local ti = TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local tw = TweenService:Create(inst, ti, props)
+    tw:Play()
+    return tw
+end
+
 ----------------------------------------------------------------------
--- View: ViewportFrame + камера + клон персонажа
+-- Notify (Linoria-style cards: title + body + accent + progress)
+----------------------------------------------------------------------
+
+function SidePanels.Notify(title, body, time)
+    local Library = SidePanels._Lib
+    if Library and Library.Notify then
+        if body then
+            Library:Notify(tostring(title or 'Notice'), tostring(body), time or 4)
+        else
+            Library:Notify(tostring(title or 'Notice'), time or 4)
+        end
+        return
+    end
+end
+
+----------------------------------------------------------------------
+-- SetLabel
+----------------------------------------------------------------------
+
+function SidePanels.SetLabel(id, text)
+    text = tostring(text)
+    local Library = SidePanels._Lib
+    if Library and Library.SetLabel and Library.Labels and Library.Labels[id] then
+        Library:SetLabel(id, text)
+    end
+
+    local lbl = SidePanels._Labels[id]
+    if not lbl then return end
+    if lbl.SetText then
+        lbl:SetText(text)
+    elseif lbl.SetLabel then
+        lbl:SetLabel(text)
+    elseif lbl.TextLabel then
+        lbl.TextLabel.Text = text
+    end
+end
+
+function SidePanels.RegisterLabel(id, label)
+    SidePanels._Labels[id] = label
+    local Library = SidePanels._Lib
+    if Library and Library.Labels then
+        Library.Labels[id] = label
+    end
+    return label
+end
+
+----------------------------------------------------------------------
+-- View
 ----------------------------------------------------------------------
 
 local View = {}
@@ -316,20 +432,31 @@ function SidePanels:Setup(Library, Window, Config)
     assert(Library and Window and Window.Holder, 'SidePanels: нужны Library и Window')
     assert(next(Window.Tabs), 'SidePanels: вызывай Setup после создания хотя бы одной вкладки')
 
+    SidePanels._Lib = Library
+    SidePanels._Window = Window
+
     local Width = Config.Width or 270
     local Gap = Config.Gap or 6
     local PreviewHeight = Config.PreviewHeight or 280
 
     ------------------------------------------------------------------
-    -- Каркас окон
+    -- Каркас окон + палочка (collapse)
     ------------------------------------------------------------------
 
     local function MakePanel(title, side)
+        local OpenPos = side == 'Left'
+            and UDim2.new(0, -(Width + Gap), 0, 0)
+            or UDim2.new(1, Gap, 0, 0)
+
+        local HiddenPos = side == 'Left'
+            and UDim2.new(0, -(Width + Gap + 40), 0, 0)
+            or UDim2.new(1, Gap + 40, 0, 0)
+
         local Outer = Library:Create('Frame', {
             BackgroundColor3 = Color3.new(0, 0, 0);
             BorderSizePixel = 0;
             Size = UDim2.new(0, Width, 1, 0);
-            Position = side == 'Left' and UDim2.new(0, -(Width + Gap), 0, 0) or UDim2.new(1, Gap, 0, 0);
+            Position = OpenPos;
             ZIndex = 1;
             Parent = Window.Holder;
         })
@@ -351,12 +478,27 @@ function SidePanels:Setup(Library, Window, Config)
 
         Library:CreateLabel({
             Position = UDim2.new(0, 7, 0, 0);
-            Size = UDim2.new(1, -14, 0, 25);
+            Size = UDim2.new(1, -40, 0, 25);
             Text = title;
             TextXAlignment = Enum.TextXAlignment.Left;
             ZIndex = 1;
             Parent = Inner;
         })
+
+        -- палочка сверху: клик скрывает панель
+        local Stick = Library:Create('TextButton', {
+            BackgroundColor3 = Library.AccentColor;
+            BorderSizePixel = 0;
+            Text = '';
+            AutoButtonColor = false;
+            AnchorPoint = Vector2.new(0.5, 0);
+            Position = UDim2.new(0.5, 0, 0, 4);
+            Size = UDim2.new(0, 36, 0, 3);
+            ZIndex = 5;
+            Parent = Inner;
+        })
+
+        Library:AddToRegistry(Stick, { BackgroundColor3 = 'AccentColor' })
 
         local Body = Library:Create('Frame', {
             BackgroundColor3 = Library.BackgroundColor;
@@ -372,11 +514,10 @@ function SidePanels:Setup(Library, Window, Config)
             BorderColor3 = 'OutlineColor';
         })
 
-        -- перетаскивание всего меню за заголовок панели
         local Handle = Library:Create('Frame', {
             BackgroundTransparency = 1;
             Active = true;
-            Size = UDim2.new(1, 0, 0, 25);
+            Size = UDim2.new(1, -40, 0, 25);
             ZIndex = 2;
             Parent = Inner;
         })
@@ -396,7 +537,23 @@ function SidePanels:Setup(Library, Window, Config)
             end
         end)
 
-        return Outer, Body
+        local panel = {
+            Outer = Outer;
+            Body = Body;
+            Side = side;
+            OpenPos = OpenPos;
+            HiddenPos = HiddenPos;
+            Open = true;
+            Title = title;
+        }
+
+        Stick.MouseButton1Click:Connect(function()
+            SidePanels.HidePanel(side)
+            SidePanels.Notify('Panels', title .. ' hidden · Open in UI Settings', 3)
+        end)
+
+        SidePanels.Panels[side] = panel
+        return Outer, Body, panel
     end
 
     local function MakeScroll(parent, pos, size)
@@ -428,8 +585,6 @@ function SidePanels:Setup(Library, Window, Config)
         return Scroll
     end
 
-    -- Groupbox из библиотеки живёт только внутри вкладки, поэтому создаём скрытую вкладку
-    -- и переносим готовый groupbox в нашу панель.
     local HiddenTabCounter = 0
     local function AdoptGroupbox(name, parent)
         HiddenTabCounter = HiddenTabCounter + 1
@@ -461,13 +616,16 @@ function SidePanels:Setup(Library, Window, Config)
     local ViewerView = View.new(Library, RightBody,
         UDim2.new(0, 6, 0, 6), UDim2.new(1, -12, 0, PreviewHeight))
 
+    SidePanels._ESPView = ESPView
+    SidePanels._ViewerView = ViewerView
+
     local LeftScroll = MakeScroll(LeftBody,
         UDim2.new(0, 6, 0, PreviewHeight + 12), UDim2.new(1, -12, 1, -(PreviewHeight + 18)))
     local RightScroll = MakeScroll(RightBody,
         UDim2.new(0, 6, 0, PreviewHeight + 12), UDim2.new(1, -12, 1, -(PreviewHeight + 18)))
 
     ------------------------------------------------------------------
-    -- ESP: элементы поверх вьюпорта
+    -- ESP overlay (preview)
     ------------------------------------------------------------------
 
     local Overlay = Library:Create('Frame', {
@@ -559,17 +717,7 @@ function SidePanels:Setup(Library, Window, Config)
         for _, l in ipairs(E.Skeleton) do l.Visible = false end
     end
 
-    local function On(idx)
-        local t = Toggles[idx]
-        return t and t.Value
-    end
-
-    local function Col(idx, default)
-        local o = Options[idx]
-        return o and o.Value or default
-    end
-
-    local function UpdateESP()
+    local function UpdatePreviewESP()
         local clone, size = ESPView.Clone, ESPView.VP.AbsoluteSize
         if not clone or size.X < 10 or size.Y < 10 then
             HideESP()
@@ -608,7 +756,6 @@ function SidePanels:Setup(Library, Window, Config)
         local w, h = math.floor(maxX - minX), math.floor(maxY - minY)
         local midX = x0 + w / 2
 
-        -- Box
         local showBox = On('SP_ESP_Box')
         E.BoxOutline.Visible, E.Box.Visible = showBox, showBox
         if showBox then
@@ -619,7 +766,6 @@ function SidePanels:Setup(Library, Window, Config)
             E.BoxStroke.Color = Col('SP_ESP_BoxColor', Color3.new(1, 1, 1))
         end
 
-        -- Health
         local realHum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass('Humanoid')
         local frac = 1
         if realHum and realHum.MaxHealth > 0 then
@@ -635,7 +781,6 @@ function SidePanels:Setup(Library, Window, Config)
             E.HpFill.BackgroundColor3 = Color3.fromHSV(frac * 0.33, 1, 1)
         end
 
-        -- Name
         E.Name.Visible = On('SP_ESP_Name') and true or false
         if E.Name.Visible then
             E.Name.Position = UDim2.fromOffset(midX, y0 - 9)
@@ -643,17 +788,15 @@ function SidePanels:Setup(Library, Window, Config)
             E.Name.TextColor3 = Col('SP_ESP_NameColor', Color3.new(1, 1, 1))
         end
 
-        -- Distance
         local below = y0 + h + 9
         E.Dist.Visible = On('SP_ESP_Distance') and true or false
         if E.Dist.Visible then
             E.Dist.Position = UDim2.fromOffset(midX, below)
-            E.Dist.Text = string.format('[%dm]', Col('SP_ESP_PreviewDist', 25))
+            E.Dist.Text = string.format('[%dm]', Num('SP_ESP_MaxDist', 250))
             E.Dist.TextColor3 = Col('SP_ESP_DistanceColor', Color3.new(1, 1, 1))
             below = below + 13
         end
 
-        -- Tool
         local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass('Tool')
         E.Tool.Visible = (On('SP_ESP_Tool') and tool) and true or false
         if E.Tool.Visible then
@@ -662,14 +805,12 @@ function SidePanels:Setup(Library, Window, Config)
             E.Tool.TextColor3 = Col('SP_ESP_ToolColor', Color3.new(1, 1, 1))
         end
 
-        -- Tracer
         E.Tracer.Visible = On('SP_ESP_Tracer') and true or false
         if E.Tracer.Visible then
             E.Tracer.BackgroundColor3 = Col('SP_ESP_TracerColor', Color3.new(1, 1, 1))
             SetLine(E.Tracer, Vector2.new(size.X / 2, size.Y), Vector2.new(midX, y0 + h), 1)
         end
 
-        -- Skeleton
         local showSkel = On('SP_ESP_Skeleton')
         local pairsList = clone:FindFirstChild('UpperTorso') and SkeletonR15 or SkeletonR6
         local skelColor = Col('SP_ESP_SkeletonColor', Color3.new(1, 1, 1))
@@ -695,7 +836,7 @@ function SidePanels:Setup(Library, Window, Config)
     end
 
     ------------------------------------------------------------------
-    -- Левая панель: настройки ESP
+    -- Левая панель: краткие ESP settings (дублируют вкладку)
     ------------------------------------------------------------------
 
     local EspGroup = AdoptGroupbox('ESP settings', LeftScroll)
@@ -705,8 +846,10 @@ function SidePanels:Setup(Library, Window, Config)
         if color then
             t:AddColorPicker('SP_ESP_' .. idx .. 'Color', { Default = color, Title = text .. ' color' })
         end
+        return t
     end
 
+    EspToggle('Enabled', 'Enabled', true)
     EspToggle('Box', 'Box', true, Color3.fromRGB(255, 255, 255))
     EspToggle('Name', 'Name', true, Color3.fromRGB(255, 255, 255))
     EspToggle('Health', 'Health bar', true)
@@ -715,32 +858,105 @@ function SidePanels:Setup(Library, Window, Config)
     EspToggle('Tracer', 'Tracer', false, Color3.fromRGB(255, 255, 255))
     EspToggle('Skeleton', 'Skeleton', false, Color3.fromRGB(255, 255, 255))
     EspToggle('Chams', 'Chams', false, Color3.fromRGB(170, 0, 255))
+    EspToggle('TeamCheck', 'Team check', false)
 
-    EspGroup:AddSlider('SP_ESP_PreviewDist', {
-        Text = 'Preview distance', Default = 25, Min = 1, Max = 500, Rounding = 0, Suffix = 'm',
+    EspGroup:AddSlider('SP_ESP_MaxDist', {
+        Text = 'Max distance', Default = 250, Min = 10, Max = 2000, Rounding = 0, Suffix = 'm',
     })
+
+    local StatusLbl = EspGroup:AddLabel('in range —', true)
+    SidePanels.RegisterLabel('esp_status', StatusLbl)
 
     EspGroup:AddButton('Rebuild preview', function()
         SidePanels.Rebuild()
+        SidePanels.Notify('Preview', 'Character rebuilt', 2)
     end)
 
     ------------------------------------------------------------------
-    -- Правая панель: управление персонажем
+    -- Правая панель
     ------------------------------------------------------------------
 
     local ViewGroup = AdoptGroupbox('Viewer', RightScroll)
+    local BodyGroup = AdoptGroupbox('Body parts', RightScroll)
     local AccGroup = AdoptGroupbox('Accessories', RightScroll)
     local AnimGroup = AdoptGroupbox('Animations', RightScroll)
 
     ViewGroup:AddToggle('SP_AutoRotate', { Text = 'Auto rotate', Default = false })
     ViewGroup:AddSlider('SP_RotateSpeed', { Text = 'Rotate speed', Default = 1, Min = 0.1, Max = 4, Rounding = 1 })
-    ViewGroup:AddToggle('SP_ApplyReal', { Text = 'Apply changes to my character', Default = true, Tooltip = 'Выключи, чтобы менять только превью' })
+    ViewGroup:AddToggle('SP_ApplyReal', { Text = 'Apply to my character', Default = true, Tooltip = 'Выключи, чтобы менять только превью' })
     ViewGroup:AddLabel('LMB drag - rotate, wheel - zoom', true)
     ViewGroup:AddButton('Reset camera', function()
         SidePanels.ResetCamera()
     end):AddButton('Rebuild', function()
         SidePanels.Rebuild()
     end)
+
+    -- Body parts
+    BodyGroup:AddDropdown('SP_BodyPart', {
+        Text = 'Body part',
+        Values = BodyPartList,
+        Default = 1,
+        AllowNull = false,
+    })
+
+    BodyGroup:AddLabel('Color'):AddColorPicker('SP_BodyColor', {
+        Default = Color3.fromRGB(163, 162, 165),
+        Title = 'Part color',
+    })
+
+    BodyGroup:AddButton('Apply color', function()
+        SidePanels.ApplyBodyColor()
+    end):AddButton('Hide / show', function()
+        SidePanels.ToggleBodyPart()
+    end)
+
+    BodyGroup:AddDivider()
+    BodyGroup:AddLabel('BodyColors (R6 / slots)', true)
+
+    for _, slot in ipairs(BodyColorSlots) do
+        BodyGroup:AddLabel(slot.Key):AddColorPicker('SP_BC_' .. slot.Key, {
+            Default = Color3.fromRGB(163, 162, 165),
+            Title = slot.Key .. ' color',
+        })
+    end
+
+    BodyGroup:AddButton('Apply body colors', function()
+        SidePanels.ApplyBodyColors()
+    end):AddButton('Reset colors', function()
+        SidePanels.ResetBodyColors()
+    end)
+
+    BodyGroup:AddDivider()
+    BodyGroup:AddLabel('R15 scales', true)
+
+    for _, sc in ipairs(ScaleSlots) do
+        BodyGroup:AddSlider('SP_Scale_' .. sc.Key, {
+            Text = sc.Key,
+            Default = 1,
+            Min = 0.5,
+            Max = 2,
+            Rounding = 2,
+        })
+    end
+
+    BodyGroup:AddButton('Apply scales', function()
+        SidePanels.ApplyScales()
+    end):AddButton('Reset scales', function()
+        SidePanels.ResetScales()
+    end)
+
+    BodyGroup:AddDivider()
+    BodyGroup:AddInput('SP_BodyMeshId', {
+        Text = 'Mesh / Asset ID',
+        Placeholder = 'optional mesh id for selected part',
+        Finished = true,
+    })
+    BodyGroup:AddButton('Apply mesh id', function()
+        SidePanels.ApplyBodyMesh()
+    end)
+
+    local BodyStatus = BodyGroup:AddLabel('part: Head', true)
+    SidePanels.RegisterLabel('body_status', BodyStatus)
 
     -- Accessories
     AccGroup:AddDropdown('SP_AccList', { Text = 'Worn accessories', Values = {}, AllowNull = true })
@@ -771,7 +987,7 @@ function SidePanels:Setup(Library, Window, Config)
     AnimGroup:AddToggle('SP_AutoApply', { Text = 'Re-apply on respawn', Default = false })
 
     ------------------------------------------------------------------
-    -- Вращение / зум правого вьювера
+    -- Вращение / зум
     ------------------------------------------------------------------
 
     local Yaw, Pitch, Zoom = 0, 0, 1
@@ -817,11 +1033,55 @@ function SidePanels:Setup(Library, Window, Config)
     end
 
     ------------------------------------------------------------------
-    -- Аксессуары
+    -- Panel open / hide
     ------------------------------------------------------------------
 
-    local Original = {}      -- снимок аксессуаров настоящего персонажа
-    local OrigTrans = {}     -- [BasePart] = исходная прозрачность (для hide/show)
+    function SidePanels.HidePanel(side)
+        local p = SidePanels.Panels[side]
+        if not p or not p.Open then return end
+        p.Open = false
+        SoftTween(p.Outer, { Position = p.HiddenPos }, 0.2)
+        task.delay(0.2, function()
+            if not p.Open then
+                p.Outer.Visible = false
+            end
+        end)
+    end
+
+    function SidePanels.ShowPanel(side)
+        local p = SidePanels.Panels[side]
+        if not p then return end
+        p.Outer.Visible = true
+        p.Open = true
+        SoftTween(p.Outer, { Position = p.OpenPos }, 0.2)
+    end
+
+    function SidePanels.Hide()
+        SidePanels.HidePanel('Left')
+        SidePanels.HidePanel('Right')
+        SidePanels.Visible = false
+    end
+
+    function SidePanels.Open()
+        SidePanels.ShowPanel('Left')
+        SidePanels.ShowPanel('Right')
+        SidePanels.Visible = true
+    end
+
+    function SidePanels.Toggle()
+        if SidePanels.Visible then
+            SidePanels.Hide()
+        else
+            SidePanels.Open()
+        end
+    end
+
+    ------------------------------------------------------------------
+    -- Targets (preview + optional real character)
+    ------------------------------------------------------------------
+
+    local Original = {}
+    local OrigTrans = {}
 
     local function Targets()
         local list = {}
@@ -851,8 +1111,10 @@ function SidePanels:Setup(Library, Window, Config)
             end
         end
 
-        Options.SP_AccList:SetValues(names)
-        Options.SP_AccList:SetValue(nil)
+        if Options.SP_AccList then
+            Options.SP_AccList:SetValues(names)
+            Options.SP_AccList:SetValue(nil)
+        end
     end
 
     local function Snapshot()
@@ -875,9 +1137,9 @@ function SidePanels:Setup(Library, Window, Config)
     end
 
     local function SelectedAccessory()
-        local name = Options.SP_AccList.Value
+        local name = Options.SP_AccList and Options.SP_AccList.Value
         if not name or name == '' then
-            Library:Notify('Select an accessory first', 3)
+            SidePanels.Notify('Accessories', 'Select an accessory first', 3)
             return nil
         end
         return name
@@ -886,6 +1148,254 @@ function SidePanels:Setup(Library, Window, Config)
     local function MarkChamsDirty()
         ESPView.ChamsOn = nil
     end
+
+    ------------------------------------------------------------------
+    -- Body parts API
+    ------------------------------------------------------------------
+
+    local function SnapshotBody(model)
+        if not model then return end
+        SidePanels._OrigBody[model] = SidePanels._OrigBody[model] or { colors = {}, scales = {}, parts = {} }
+
+        local store = SidePanels._OrigBody[model]
+        local bc = model:FindFirstChildOfClass('BodyColors')
+        if bc then
+            for _, slot in ipairs(BodyColorSlots) do
+                if store.colors[slot.Prop] == nil then
+                    store.colors[slot.Prop] = bc[slot.Prop]
+                end
+            end
+        end
+
+        local hum = GetHumanoid(model)
+        if hum then
+            for _, sc in ipairs(ScaleSlots) do
+                local obj = hum:FindFirstChild(sc.Name)
+                if obj and obj:IsA('NumberValue') and store.scales[sc.Name] == nil then
+                    store.scales[sc.Name] = obj.Value
+                end
+            end
+        end
+
+        for _, name in ipairs(BodyPartList) do
+            local part = model:FindFirstChild(name)
+            if part and part:IsA('BasePart') and not store.parts[name] then
+                store.parts[name] = {
+                    Color = part.Color,
+                    Transparency = part.Transparency,
+                    Material = part.Material,
+                }
+            end
+        end
+    end
+
+    function SidePanels.ApplyBodyColor()
+        local partName = Options.SP_BodyPart and Options.SP_BodyPart.Value
+        local color = Col('SP_BodyColor', Color3.fromRGB(163, 162, 165))
+        if not partName then return end
+
+        local any = false
+        for _, model in ipairs(Targets()) do
+            SnapshotBody(model)
+            local part = model:FindFirstChild(partName)
+            if part and part:IsA('BasePart') then
+                part.Color = color
+                any = true
+            end
+        end
+
+        SidePanels.SetLabel('body_status', 'part: ' .. partName .. ' · color applied')
+        if any then
+            SidePanels.Notify('Body', partName .. ' color set', 2)
+        else
+            SidePanels.Notify('Body', 'Part not found on character', 3)
+        end
+        MarkChamsDirty()
+    end
+
+    function SidePanels.ToggleBodyPart()
+        local partName = Options.SP_BodyPart and Options.SP_BodyPart.Value
+        if not partName then return end
+
+        for _, model in ipairs(Targets()) do
+            SnapshotBody(model)
+            local part = model:FindFirstChild(partName)
+            if part and part:IsA('BasePart') then
+                if part.Transparency >= 0.9 then
+                    local store = SidePanels._OrigBody[model]
+                    local orig = store and store.parts[partName]
+                    part.Transparency = orig and orig.Transparency or 0
+                else
+                    part.Transparency = 1
+                end
+            end
+
+            -- hide attached meshes / decals on that part
+            if part then
+                for _, d in ipairs(part:GetDescendants()) do
+                    if d:IsA('Decal') or d:IsA('Texture') then
+                        d.Transparency = part.Transparency
+                    end
+                end
+            end
+        end
+
+        SidePanels.SetLabel('body_status', 'part: ' .. partName .. ' · visibility toggled')
+        SidePanels.Notify('Body', partName .. ' visibility toggled', 2)
+        MarkChamsDirty()
+    end
+
+    function SidePanels.ApplyBodyColors()
+        for _, model in ipairs(Targets()) do
+            SnapshotBody(model)
+            local bc = model:FindFirstChildOfClass('BodyColors')
+            if not bc then
+                bc = Instance.new('BodyColors')
+                bc.Parent = model
+            end
+
+            for _, slot in ipairs(BodyColorSlots) do
+                local c = Col('SP_BC_' .. slot.Key, Color3.fromRGB(163, 162, 165))
+                pcall(function() bc[slot.Prop] = c end)
+            end
+        end
+
+        SidePanels.SetLabel('body_status', 'BodyColors applied')
+        SidePanels.Notify('Body', 'Body colors applied', 2)
+        MarkChamsDirty()
+    end
+
+    function SidePanels.ResetBodyColors()
+        for _, model in ipairs(Targets()) do
+            local store = SidePanels._OrigBody[model]
+            local bc = model:FindFirstChildOfClass('BodyColors')
+            if bc and store and store.colors then
+                for prop, val in pairs(store.colors) do
+                    pcall(function() bc[prop] = val end)
+                end
+            end
+
+            if store and store.parts then
+                for name, data in pairs(store.parts) do
+                    local part = model:FindFirstChild(name)
+                    if part and part:IsA('BasePart') then
+                        part.Color = data.Color
+                        part.Transparency = data.Transparency
+                        part.Material = data.Material
+                    end
+                end
+            end
+        end
+
+        SidePanels.SetLabel('body_status', 'colors reset')
+        SidePanels.Notify('Body', 'Body colors reset', 2)
+        MarkChamsDirty()
+    end
+
+    function SidePanels.ApplyScales()
+        for _, model in ipairs(Targets()) do
+            SnapshotBody(model)
+            local hum = GetHumanoid(model)
+            if hum and hum.RigType == Enum.HumanoidRigType.R15 then
+                for _, sc in ipairs(ScaleSlots) do
+                    local obj = hum:FindFirstChild(sc.Name)
+                    if not obj then
+                        obj = Instance.new('NumberValue')
+                        obj.Name = sc.Name
+                        obj.Parent = hum
+                    end
+                    if obj:IsA('NumberValue') then
+                        obj.Value = Num('SP_Scale_' .. sc.Key, 1)
+                    end
+                end
+            end
+        end
+
+        if ESPView then ESPView.NeedFit = true end
+        if ViewerView then ViewerView.NeedFit = true end
+
+        SidePanels.SetLabel('body_status', 'R15 scales applied')
+        SidePanels.Notify('Body', 'Scales applied (R15)', 2)
+    end
+
+    function SidePanels.ResetScales()
+        for _, model in ipairs(Targets()) do
+            local store = SidePanels._OrigBody[model]
+            local hum = GetHumanoid(model)
+            if hum and store and store.scales then
+                for name, val in pairs(store.scales) do
+                    local obj = hum:FindFirstChild(name)
+                    if obj and obj:IsA('NumberValue') then
+                        obj.Value = val
+                    end
+                end
+            elseif hum then
+                for _, sc in ipairs(ScaleSlots) do
+                    local obj = hum:FindFirstChild(sc.Name)
+                    if obj and obj:IsA('NumberValue') then
+                        obj.Value = 1
+                    end
+                end
+            end
+        end
+
+        if ESPView then ESPView.NeedFit = true end
+        if ViewerView then ViewerView.NeedFit = true end
+
+        SidePanels.SetLabel('body_status', 'scales reset')
+        SidePanels.Notify('Body', 'Scales reset', 2)
+    end
+
+    function SidePanels.ApplyBodyMesh()
+        local partName = Options.SP_BodyPart and Options.SP_BodyPart.Value
+        local id = ParseId(Options.SP_BodyMeshId and Options.SP_BodyMeshId.Value)
+        if not partName then return end
+        if not id then
+            SidePanels.Notify('Body', 'Enter a numeric mesh / asset id', 3)
+            return
+        end
+
+        local applied = false
+        for _, model in ipairs(Targets()) do
+            SnapshotBody(model)
+            local part = model:FindFirstChild(partName)
+            if part and part:IsA('BasePart') then
+                local mesh = part:FindFirstChildOfClass('SpecialMesh')
+                if not mesh and part:IsA('MeshPart') then
+                    pcall(function()
+                        part.MeshId = 'rbxassetid://' .. id
+                        applied = true
+                    end)
+                else
+                    if not mesh then
+                        mesh = Instance.new('SpecialMesh')
+                        mesh.Parent = part
+                    end
+                    mesh.MeshId = 'rbxassetid://' .. id
+                    applied = true
+                end
+            end
+        end
+
+        if applied then
+            SidePanels.SetLabel('body_status', 'part: ' .. partName .. ' · mesh ' .. id)
+            SidePanels.Notify('Body', 'Mesh applied to ' .. partName, 2)
+            MarkChamsDirty()
+        else
+            SidePanels.Notify('Body', 'Could not apply mesh', 3)
+        end
+    end
+
+    if Options.SP_BodyPart then
+        Options.SP_BodyPart:OnChanged(function()
+            local name = Options.SP_BodyPart.Value or '—'
+            SidePanels.SetLabel('body_status', 'part: ' .. tostring(name))
+        end)
+    end
+
+    ------------------------------------------------------------------
+    -- Accessories
+    ------------------------------------------------------------------
 
     function SidePanels.ToggleAccessory()
         local name = SelectedAccessory()
@@ -923,6 +1433,7 @@ function SidePanels:Setup(Library, Window, Config)
         end
 
         RefreshAccList()
+        SidePanels.Notify('Accessories', 'Removed ' .. name, 2)
     end
 
     function SidePanels.RemoveAllAccessories()
@@ -931,6 +1442,7 @@ function SidePanels:Setup(Library, Window, Config)
             if hum then pcall(function() hum:RemoveAccessories() end) end
         end
         RefreshAccList()
+        SidePanels.Notify('Accessories', 'Removed all', 2)
     end
 
     function SidePanels.ResetAccessories()
@@ -948,12 +1460,13 @@ function SidePanels:Setup(Library, Window, Config)
 
         MarkChamsDirty()
         RefreshAccList()
+        SidePanels.Notify('Accessories', 'Reset', 2)
     end
 
     function SidePanels.AddAccessory(rawId)
         local id = ParseId(rawId)
         if not id then
-            Library:Notify('Enter a numeric asset ID', 3)
+            SidePanels.Notify('Accessories', 'Enter a numeric asset ID', 3)
             return
         end
 
@@ -962,7 +1475,7 @@ function SidePanels:Setup(Library, Window, Config)
         end)
 
         if not ok or type(objs) ~= 'table' or #objs == 0 then
-            Library:Notify('Could not load asset ' .. id, 4)
+            SidePanels.Notify('Accessories', 'Could not load asset ' .. id, 4)
             return
         end
 
@@ -974,7 +1487,7 @@ function SidePanels:Setup(Library, Window, Config)
         end
 
         if not acc then
-            Library:Notify('Asset ' .. id .. ' is not an accessory', 4)
+            SidePanels.Notify('Accessories', 'Asset ' .. id .. ' is not an accessory', 4)
             return
         end
 
@@ -989,11 +1502,11 @@ function SidePanels:Setup(Library, Window, Config)
 
         MarkChamsDirty()
         RefreshAccList()
-        Library:Notify('Added ' .. acc.Name, 3)
+        SidePanels.Notify('Accessories', 'Added ' .. acc.Name, 3)
     end
 
     ------------------------------------------------------------------
-    -- Анимации
+    -- Animations
     ------------------------------------------------------------------
 
     local function CurrentIds()
@@ -1013,7 +1526,7 @@ function SidePanels:Setup(Library, Window, Config)
 
         if not id then
             ViewerView:Play(nil)
-            Library:Notify('No animation ID for ' .. tostring(Options.SP_PreviewState.Value), 3)
+            SidePanels.Notify('Animations', 'No ID for ' .. tostring(Options.SP_PreviewState.Value), 3)
             return
         end
 
@@ -1026,12 +1539,12 @@ function SidePanels:Setup(Library, Window, Config)
         local hum = char and char:FindFirstChildOfClass('Humanoid')
 
         if not animate or not hum then
-            Library:Notify('Animate script not found on your character', 4)
+            SidePanels.Notify('Animations', 'Animate script not found', 4)
             return
         end
 
         if hum.RigType ~= Enum.HumanoidRigType.R15 then
-            Library:Notify('Animation packs work on R15 only', 4)
+            SidePanels.Notify('Animations', 'Packs work on R15 only', 4)
             return
         end
 
@@ -1063,16 +1576,361 @@ function SidePanels:Setup(Library, Window, Config)
         task.wait()
         animate.Disabled = false
 
-        Library:Notify('Animations applied', 3)
+        SidePanels.Notify('Animations', 'Applied to character', 3)
     end
 
     ------------------------------------------------------------------
-    -- Пересборка превью
+    -- World ESP (other players)
+    ------------------------------------------------------------------
+
+    local WorldGui = Instance.new('ScreenGui')
+    WorldGui.Name = 'SP_WorldESP'
+    WorldGui.ResetOnSpawn = false
+    WorldGui.IgnoreGuiInset = true
+    WorldGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    pcall(function()
+        if syn and syn.protect_gui then syn.protect_gui(WorldGui) end
+    end)
+    WorldGui.Parent = CoreGui
+
+    local function NewWorldEntry()
+        local root = Instance.new('Folder')
+        root.Parent = WorldGui
+
+        local box = Instance.new('Frame')
+        box.BackgroundTransparency = 1
+        box.BorderSizePixel = 0
+        box.Visible = false
+        box.Parent = root
+
+        local boxStroke = Instance.new('UIStroke')
+        boxStroke.Thickness = 1
+        boxStroke.Color = Color3.new(1, 1, 1)
+        boxStroke.Parent = box
+
+        local outline = Instance.new('Frame')
+        outline.BackgroundTransparency = 1
+        outline.BorderSizePixel = 0
+        outline.Visible = false
+        outline.Parent = root
+
+        local outlineStroke = Instance.new('UIStroke')
+        outlineStroke.Thickness = 3
+        outlineStroke.Color = Color3.new(0, 0, 0)
+        outlineStroke.Parent = outline
+
+        local hpBack = Instance.new('Frame')
+        hpBack.BackgroundColor3 = Color3.new(0, 0, 0)
+        hpBack.BorderSizePixel = 0
+        hpBack.Visible = false
+        hpBack.Parent = root
+
+        local hpFill = Instance.new('Frame')
+        hpFill.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+        hpFill.BorderSizePixel = 0
+        hpFill.Parent = hpBack
+
+        local function text()
+            local t = Instance.new('TextLabel')
+            t.BackgroundTransparency = 1
+            t.AnchorPoint = Vector2.new(0.5, 0.5)
+            t.Size = UDim2.fromOffset(160, 14)
+            t.Font = Enum.Font.Code
+            t.TextSize = 13
+            t.TextColor3 = Color3.new(1, 1, 1)
+            t.TextStrokeTransparency = 0
+            t.Visible = false
+            t.Parent = root
+            return t
+        end
+
+        local name, dist, tool = text(), text(), text()
+
+        local tracer = Instance.new('Frame')
+        tracer.AnchorPoint = Vector2.new(0.5, 0.5)
+        tracer.BorderSizePixel = 0
+        tracer.BackgroundColor3 = Color3.new(1, 1, 1)
+        tracer.Visible = false
+        tracer.Parent = root
+
+        local skel = {}
+        for i = 1, #SkeletonR15 do
+            local l = Instance.new('Frame')
+            l.AnchorPoint = Vector2.new(0.5, 0.5)
+            l.BorderSizePixel = 0
+            l.BackgroundColor3 = Color3.new(1, 1, 1)
+            l.Visible = false
+            l.Parent = root
+            skel[i] = l
+        end
+
+        return {
+            Root = root,
+            Box = box, BoxStroke = boxStroke,
+            Outline = outline,
+            HpBack = hpBack, HpFill = hpFill,
+            Name = name, Dist = dist, Tool = tool,
+            Tracer = tracer, Skeleton = skel,
+            Highlight = nil,
+        }
+    end
+
+    local function HideEntry(e)
+        e.Box.Visible = false
+        e.Outline.Visible = false
+        e.HpBack.Visible = false
+        e.Name.Visible = false
+        e.Dist.Visible = false
+        e.Tool.Visible = false
+        e.Tracer.Visible = false
+        for _, l in ipairs(e.Skeleton) do l.Visible = false end
+        if e.Highlight then
+            e.Highlight.Enabled = false
+        end
+    end
+
+    local function GetEntry(player)
+        local e = SidePanels._WorldPool[player]
+        if not e then
+            e = NewWorldEntry()
+            SidePanels._WorldPool[player] = e
+        end
+        return e
+    end
+
+    local function ClearWorldESP(player)
+        local e = SidePanels._WorldPool[player]
+        if e then
+            if e.Highlight then e.Highlight:Destroy() end
+            e.Root:Destroy()
+            SidePanels._WorldPool[player] = nil
+        end
+        local ch = SidePanels._ChamsMap[player]
+        if ch then
+            ch:Destroy()
+            SidePanels._ChamsMap[player] = nil
+        end
+    end
+
+    local function WorldToScreen(pos)
+        local v, onScreen = Camera:WorldToViewportPoint(pos)
+        if not onScreen or v.Z < 0 then return nil end
+        return Vector2.new(v.X, v.Y), v.Z
+    end
+
+    local function UpdateWorldESP()
+        if not On('SP_ESP_Enabled') then
+            for _, e in pairs(SidePanels._WorldPool) do HideEntry(e) end
+            for _, h in pairs(SidePanels._ChamsMap) do if h then h.Enabled = false end end
+            SidePanels.SetLabel('esp_status', 'ESP off')
+            return
+        end
+
+        local maxDist = Num('SP_ESP_MaxDist', 250)
+        local teamCheck = On('SP_ESP_TeamCheck')
+        local myTeam = LocalPlayer.Team
+        local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild('HumanoidRootPart')
+        local myPos = myRoot and myRoot.Position
+
+        local inRange, total = 0, 0
+        local closestName, closestD = '—', math.huge
+        local seen = {}
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                total = total + 1
+                seen[plr] = true
+
+                local char = plr.Character
+                local hum = char and char:FindFirstChildOfClass('Humanoid')
+                local hrp = char and char:FindFirstChild('HumanoidRootPart')
+                local e = GetEntry(plr)
+
+                local skip = (not char) or (not hum) or (not hrp) or (hum.Health <= 0)
+                if not skip and teamCheck and myTeam and plr.Team == myTeam then
+                    skip = true
+                end
+
+                local dist = 0
+                if not skip and myPos then
+                    dist = (hrp.Position - myPos).Magnitude
+                    if dist < closestD then
+                        closestD = dist
+                        closestName = plr.DisplayName
+                    end
+                    if dist > maxDist then
+                        skip = true
+                    end
+                end
+
+                if skip then
+                    HideEntry(e)
+                else
+                    inRange = inRange + 1
+
+                    local okBox, cf, size = pcall(function()
+                        return char:GetBoundingBox()
+                    end)
+
+                    if not okBox then
+                        HideEntry(e)
+                    else
+                        local hx, hy, hz = size.X / 2, size.Y / 2, size.Z / 2
+                        local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+                        local valid = true
+
+                        for x = -1, 1, 2 do
+                            for y = -1, 1, 2 do
+                                for z = -1, 1, 2 do
+                                    local wp = cf:PointToWorldSpace(Vector3.new(hx * x, hy * y, hz * z))
+                                    local sp = WorldToScreen(wp)
+                                    if sp then
+                                        minX = math.min(minX, sp.X)
+                                        maxX = math.max(maxX, sp.X)
+                                        minY = math.min(minY, sp.Y)
+                                        maxY = math.max(maxY, sp.Y)
+                                    else
+                                        valid = false
+                                    end
+                                end
+                            end
+                        end
+
+                        if (not valid) or minX == math.huge then
+                            HideEntry(e)
+                        else
+                            local x0, y0 = math.floor(minX), math.floor(minY)
+                            local w, h = math.floor(maxX - minX), math.floor(maxY - minY)
+                            local midX = x0 + w / 2
+
+                            local showBox = On('SP_ESP_Box')
+                            e.Outline.Visible = showBox
+                            e.Box.Visible = showBox
+                            if showBox then
+                                e.Outline.Position = UDim2.fromOffset(x0, y0)
+                                e.Outline.Size = UDim2.fromOffset(w, h)
+                                e.Box.Position = UDim2.fromOffset(x0, y0)
+                                e.Box.Size = UDim2.fromOffset(w, h)
+                                e.BoxStroke.Color = Col('SP_ESP_BoxColor', Color3.new(1, 1, 1))
+                            end
+
+                            local frac = hum.MaxHealth > 0 and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 0
+                            e.HpBack.Visible = On('SP_ESP_Health') and true or false
+                            if e.HpBack.Visible then
+                                e.HpBack.Position = UDim2.fromOffset(x0 - 7, y0 - 1)
+                                e.HpBack.Size = UDim2.fromOffset(5, h + 2)
+                                e.HpFill.Position = UDim2.fromOffset(1, 1 + h * (1 - frac))
+                                e.HpFill.Size = UDim2.fromOffset(3, math.max(0, h * frac))
+                                e.HpFill.BackgroundColor3 = Color3.fromHSV(frac * 0.33, 1, 1)
+                            end
+
+                            e.Name.Visible = On('SP_ESP_Name') and true or false
+                            if e.Name.Visible then
+                                e.Name.Position = UDim2.fromOffset(midX, y0 - 9)
+                                e.Name.Text = plr.DisplayName
+                                e.Name.TextColor3 = Col('SP_ESP_NameColor', Color3.new(1, 1, 1))
+                            end
+
+                            local below = y0 + h + 9
+                            e.Dist.Visible = On('SP_ESP_Distance') and true or false
+                            if e.Dist.Visible then
+                                e.Dist.Position = UDim2.fromOffset(midX, below)
+                                e.Dist.Text = string.format('[%dm]', math.floor(dist + 0.5))
+                                e.Dist.TextColor3 = Col('SP_ESP_DistanceColor', Color3.new(1, 1, 1))
+                                below = below + 13
+                            end
+
+                            local tool = char:FindFirstChildOfClass('Tool')
+                            e.Tool.Visible = (On('SP_ESP_Tool') and tool) and true or false
+                            if e.Tool.Visible then
+                                e.Tool.Position = UDim2.fromOffset(midX, below)
+                                e.Tool.Text = tool.Name
+                                e.Tool.TextColor3 = Col('SP_ESP_ToolColor', Color3.new(1, 1, 1))
+                            end
+
+                            e.Tracer.Visible = On('SP_ESP_Tracer') and true or false
+                            if e.Tracer.Visible then
+                                local vp = Camera.ViewportSize
+                                e.Tracer.BackgroundColor3 = Col('SP_ESP_TracerColor', Color3.new(1, 1, 1))
+                                SetLine(e.Tracer, Vector2.new(vp.X / 2, vp.Y), Vector2.new(midX, y0 + h), 1)
+                            end
+
+                            local showSkel = On('SP_ESP_Skeleton')
+                            local pairsList = char:FindFirstChild('UpperTorso') and SkeletonR15 or SkeletonR6
+                            local skelColor = Col('SP_ESP_SkeletonColor', Color3.new(1, 1, 1))
+
+                            for i, line in ipairs(e.Skeleton) do
+                                local joint = pairsList[i]
+                                local drawn = false
+                                if showSkel and joint then
+                                    local a = char:FindFirstChild(joint[1])
+                                    local b = char:FindFirstChild(joint[2])
+                                    if a and b then
+                                        local pa = WorldToScreen(a.Position)
+                                        local pb = WorldToScreen(b.Position)
+                                        if pa and pb then
+                                            line.BackgroundColor3 = skelColor
+                                            SetLine(line, pa, pb, 1)
+                                            drawn = true
+                                        end
+                                    end
+                                end
+                                line.Visible = drawn
+                            end
+
+                            local useChams = On('SP_ESP_Chams')
+                            local hl = SidePanels._ChamsMap[plr]
+                            if useChams then
+                                if not hl or not hl.Parent then
+                                    hl = Instance.new('Highlight')
+                                    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                                    hl.FillTransparency = 0.55
+                                    hl.OutlineTransparency = 0.2
+                                    hl.Parent = char
+                                    SidePanels._ChamsMap[plr] = hl
+                                end
+                                hl.Adornee = char
+                                hl.Enabled = true
+                                local c = Col('SP_ESP_ChamsColor', Color3.fromRGB(170, 0, 255))
+                                hl.FillColor = c
+                                hl.OutlineColor = c
+                            elseif hl then
+                                hl.Enabled = false
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        for plr, e in pairs(SidePanels._WorldPool) do
+            if not seen[plr] then
+                ClearWorldESP(plr)
+            end
+        end
+
+        SidePanels.SetLabel('esp_status', string.format(
+            'in range %d / %d\nclosest %s · %s',
+            inRange, total, closestName,
+            closestD < math.huge and string.format('%.1fm', closestD) or '—'
+        ))
+    end
+
+    Library:GiveSignal(Players.PlayerRemoving:Connect(function(plr)
+        ClearWorldESP(plr)
+    end))
+
+    ------------------------------------------------------------------
+    -- Rebuild
     ------------------------------------------------------------------
 
     function SidePanels.Rebuild()
         ESPView:SetClone(CloneCharacter())
         ViewerView:SetClone(CloneCharacter())
+
+        if ESPView.Clone then SnapshotBody(ESPView.Clone) end
+        if ViewerView.Clone then SnapshotBody(ViewerView.Clone) end
+        if LocalPlayer.Character then SnapshotBody(LocalPlayer.Character) end
 
         ESPView:Play(tostring(AnimPacks['Default R15'].Idle), 1)
         SidePanels.PlayPreview()
@@ -1080,15 +1938,16 @@ function SidePanels:Setup(Library, Window, Config)
     end
 
     ------------------------------------------------------------------
-    -- Колбэки
+    -- Callbacks + loop
     ------------------------------------------------------------------
 
-    Options.SP_AnimPack:OnChanged(SidePanels.PlayPreview)
-    Options.SP_PreviewState:OnChanged(SidePanels.PlayPreview)
-    Options.SP_PreviewSpeed:OnChanged(SidePanels.PlayPreview)
-    Toggles.SP_CustomAnim:OnChanged(SidePanels.PlayPreview)
+    if Options.SP_AnimPack then Options.SP_AnimPack:OnChanged(SidePanels.PlayPreview) end
+    if Options.SP_PreviewState then Options.SP_PreviewState:OnChanged(SidePanels.PlayPreview) end
+    if Options.SP_PreviewSpeed then Options.SP_PreviewSpeed:OnChanged(SidePanels.PlayPreview) end
+    if Toggles.SP_CustomAnim then Toggles.SP_CustomAnim:OnChanged(SidePanels.PlayPreview) end
     for _, key in ipairs(AnimKeys) do
-        Options['SP_Anim_' .. key]:OnChanged(SidePanels.PlayPreview)
+        local o = Options['SP_Anim_' .. key]
+        if o then o:OnChanged(SidePanels.PlayPreview) end
     end
 
     Library:GiveSignal(LocalPlayer.CharacterAdded:Connect(function(char)
@@ -1107,27 +1966,124 @@ function SidePanels:Setup(Library, Window, Config)
         end)
     end))
 
+    local labelAcc = 0
     Library:GiveSignal(RunService.RenderStepped:Connect(function(dt)
         if not Window.Holder.Visible then return end
 
-        -- левая: ESP
         if ESPView.NeedFit then ESPView:Fit() end
         ESPView:Step(dt)
-        UpdateESP()
+        UpdatePreviewESP()
 
-        -- правая: вьювер
         if ViewerView.NeedFit then ViewerView:Fit() end
         if On('SP_AutoRotate') and not Dragging then
-            Yaw = Yaw + dt * Options.SP_RotateSpeed.Value
+            Yaw = Yaw + dt * (Options.SP_RotateSpeed and Options.SP_RotateSpeed.Value or 1)
         end
         ViewerView:PlaceCamera(Yaw, Pitch, Zoom)
         ViewerView:Step(dt)
+
+        -- world ESP ~ every frame is fine (cheap gui), status label 4 Hz
+        UpdateWorldESP()
     end))
 
     Snapshot()
     SidePanels.Rebuild()
 
+    task.delay(0.6, function()
+        SidePanels.Notify('Panels', 'Top stick hides a side menu · Open in UI Settings', 4)
+    end)
+
     return SidePanels
+end
+
+----------------------------------------------------------------------
+-- BuildESPTab — вкладка с настройками ESP (можно вызвать отдельно)
+----------------------------------------------------------------------
+
+function SidePanels:BuildESPTab(Tab)
+    assert(Tab, 'BuildESPTab: нужен Tab')
+
+    local Left = Tab:AddLeftGroupbox('ESP elements')
+    local Right = Tab:AddRightGroupbox('Filters & status')
+
+    Left:AddLabel('Toggles are shared with the left\nside panel and apply to other players.', true)
+
+    local function ensureToggle(group, idx, text, default, color)
+        if Toggles['SP_ESP_' .. idx] then
+            group:AddLabel('• ' .. text .. '  (already created)', true)
+            return
+        end
+        local t = group:AddToggle('SP_ESP_' .. idx, { Text = text, Default = default })
+        if color then
+            t:AddColorPicker('SP_ESP_' .. idx .. 'Color', { Default = color, Title = text .. ' color' })
+        end
+    end
+
+    ensureToggle(Left, 'Enabled', 'Enabled', true)
+    ensureToggle(Left, 'Box', 'Box', true, Color3.fromRGB(255, 255, 255))
+    ensureToggle(Left, 'Name', 'Name', true, Color3.fromRGB(255, 255, 255))
+    ensureToggle(Left, 'Health', 'Health bar', true)
+    ensureToggle(Left, 'Distance', 'Distance', true, Color3.fromRGB(200, 200, 200))
+    ensureToggle(Left, 'Tool', 'Tool', false, Color3.fromRGB(255, 220, 120))
+    ensureToggle(Left, 'Tracer', 'Tracer', false, Color3.fromRGB(255, 255, 255))
+    ensureToggle(Left, 'Skeleton', 'Skeleton', false, Color3.fromRGB(255, 255, 255))
+    ensureToggle(Left, 'Chams', 'Chams', false, Color3.fromRGB(170, 0, 255))
+
+    if not Options.SP_ESP_MaxDist then
+        Left:AddSlider('SP_ESP_MaxDist', {
+            Text = 'Max distance', Default = 250, Min = 10, Max = 2000, Rounding = 0, Suffix = 'm',
+        })
+    end
+
+    if not Toggles.SP_ESP_TeamCheck then
+        Right:AddToggle('SP_ESP_TeamCheck', { Text = 'Team check', Default = false })
+    else
+        Right:AddLabel('• Team check  (already created)', true)
+    end
+
+    local live = Right:AddLabel('in range —', true)
+    SidePanels.RegisterLabel('esp_tab_status', live)
+
+    local old = SidePanels.SetLabel
+    function SidePanels.SetLabel(id, text)
+        old(id, text)
+        if id == 'esp_status' then
+            old('esp_tab_status', text)
+        end
+    end
+
+    Right:AddButton('Test notify', function()
+        SidePanels.Notify('ESP', 'Showing boxes on other players', 3)
+    end)
+
+    Right:AddButton('Rebuild preview', function()
+        if SidePanels.Rebuild then SidePanels.Rebuild() end
+    end)
+end
+
+function SidePanels:BuildPanelControls(Groupbox)
+    assert(Groupbox, 'BuildPanelControls: нужен Groupbox')
+
+    Groupbox:AddLabel('Top stick on a side panel hides it.\nOpen brings both panels back.', true)
+
+    Groupbox:AddButton('Open', function()
+        SidePanels.Open()
+        SidePanels.Notify('Panels', 'Side menus open', 2)
+    end):AddButton('Hide', function()
+        SidePanels.Hide()
+        SidePanels.Notify('Panels', 'Hidden to the top stick', 2)
+    end)
+
+    Groupbox:AddButton('Open left', function()
+        SidePanels.ShowPanel('Left')
+    end):AddButton('Open right', function()
+        SidePanels.ShowPanel('Right')
+    end)
+
+    Groupbox:AddButton('Hide left', function()
+        SidePanels.HidePanel('Left')
+    end):AddButton('Hide right', function()
+        SidePanels.HidePanel('Right')
+    end)
 end
 
 return SidePanels
